@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+
+<head>
+    <meta charset="utf-8" />
+    <title>Odin: Simple Object Demo</title>
+    <!--
+    Odin supplies us with a handy odin.js file that sets up the whole wasm environment for us.
+    You *could*, if you really wanted to, create your own, but really, this is so handy, I'd just roll
+    with it. It's convenient and gets updated as Odin evolves. Besides, we can build on top of it,
+    like we do here in this example already for clear_screen and fill_rect.
+    -->
+    <script src="odin.js"></script>
+</head>
+
+<body>
+    <div style="width: fit-content; margin: auto">
+        <h1>Simple Odin HTML Canvas example</h1>
+        <canvas id="game" width="800" height="600" style="background: black"></canvas>
+        <p style="text-align: center;">Use &larr; &rarr; to move the Player</p>
+    </div>
+    <script>
+        const canvas = document.getElementById("game");
+        const ctx = canvas.getContext("2d");
+
+        /*
+         * We give Odin access to these foreign JS functions, since WebAssembly doesn't have direct
+         * DOM access. By doing this, we make it a high-cost, single call to, for example, clear the screen,
+         * instead of three expensive calls in rapid succession just to clear the screen.
+         */
+        const canvasImports = {
+            canvas: {
+                clear_screen() {
+                    ctx.fillStyle = "black";
+                    ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    ctx.fillStyle = "lime";
+                },
+                fill_rect(x, y, w, h) {
+                    ctx.fillRect(x, y, w, h);
+                },
+            },
+        };
+
+        /*
+         * Get the wasm binary running and give it the canvasImports we just created so it can use
+         * them to do callbacks for rendering.
+         */
+        odin.runWasm("simple_car.wasm", null, canvasImports);
+    </script>
+</body>
+
+</html>
