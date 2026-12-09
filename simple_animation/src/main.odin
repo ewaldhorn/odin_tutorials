@@ -99,7 +99,7 @@ step :: proc(dt: f64) -> (keep_going: bool) {
 main :: proc() {
 	// Place the player in the middle of the screen.
 	player = Player {
-		x = HALF_CANVAS_WIDTH - HALF_PLAYER_WDITH,
+		x = HALF_CANVAS_WIDTH - HALF_PLAYER_WIDTH,
 	}
 
 	// Create the particles, assign them random positions at the start.

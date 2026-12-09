@@ -6,7 +6,7 @@ PLAYER_MIN_X :: 0.0
 PLAYER_MAX_X :: 770.0
 PLAYER_Y :: 540.0
 PLAYER_WIDTH :: 30.0
-HALF_PLAYER_WDITH :: PLAYER_WIDTH / 2
+HALF_PLAYER_WIDTH :: PLAYER_WIDTH / 2
 PLAYER_HEIGHT :: 60.0
 
 // ------------------------------------------------------------------------------------------------
