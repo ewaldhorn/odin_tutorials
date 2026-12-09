@@ -3,15 +3,12 @@
 # anything goes wrong, abort the whole process
 set -euo pipefail
 
-# create output dir if it doesn't already exist
-mkdir -p dist
+./build.sh
 
-# compile our wasm binary
-odin build src -target:js_wasm32 -o:size -out:dist/simple_car.wasm
-
-# if we got here, it's fine to copy the index.html and Odin's JavaScript driver files
-cp ./html/index.html ./dist/
-cp "$(odin root)/core/sys/wasm/js/odin.js" ./dist/
-
-# use http-server to serve a demo
-http-server ./dist/ -p 9000 -c-1 -o
+# serve the build output locally, if we can.
+if command -v http-server >/dev/null 2>&1; then
+	http-server ./dist/ -p 9000 -c-1 -o
+else
+	echo "http-server not found, falling back to python3 http.server on http://localhost:9000"
+	python3 -m http.server 9000 --directory ./dist
+fi

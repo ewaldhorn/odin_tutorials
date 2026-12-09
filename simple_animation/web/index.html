@@ -3,7 +3,7 @@
 
 <head>
     <meta charset="utf-8" />
-    <title>Odin: Simple Object Demo</title>
+    <title>Odin: Simple Animation</title>
     <!--
     Odin supplies us with a handy odin.js file that sets up the whole wasm environment for us.
     You *could*, if you really wanted to, create your own, but really, this is so handy, I'd just roll
@@ -45,7 +45,7 @@
          * Get the wasm binary running and give it the canvasImports we just created so it can use
          * them to do callbacks for rendering.
          */
-        odin.runWasm("simple_car.wasm", null, canvasImports);
+        odin.runWasm("simple_animation.wasm", null, canvasImports);
     </script>
 </body>
 
