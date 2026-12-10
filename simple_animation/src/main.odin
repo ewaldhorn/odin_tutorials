@@ -49,7 +49,7 @@ on_key_up :: proc(e: js.Event) {
 // ------------------------------------------------------------------------------------------------
 // Keep the default "odin" calling convention because odin.js passes odin_ctx as the final argument.
 // This is different to the foreign procedures we declared, and can be a trap. We want the default
-// calling conventio here, as it gives us a handy context.temp_allocator for any memory allocation
+// calling convention here, as it gives us a handy context.temp_allocator for any memory allocation
 // we might need to do.
 //
 // The step procedure is a convention used by Odin. In odin.js, you will find a runWasm function
