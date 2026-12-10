@@ -1,10 +1,9 @@
-// Concurrent TCP connect port scanner, non blocking socket timeout dialing, and cancellation.
-//
-// Architecture overview:
-// * Cancel_Flag provides lock free cooperative cancellation shared between the POSIX SIGINT
-//   handler and all worker threads.
-// * dial_tcp_timeout implements per port connect timeouts via POSIX O_NONBLOCK + connect() +
-//   poll() + getsockopt(SO_ERROR), sliced into POLL_SLICE_MS intervals so Ctrl+C wakes quickly.
+// The heart of the scanner: concurrent TCP connect probing, non blocking socket timeouts, and
+// cooperative cancellation, all in one file. Architecture overview:
+// * Cancel_Flag is a lock free on/off switch shared between the POSIX SIGINT handler and every
+//   worker thread, so Ctrl+C can stop the whole scan without any mutexes in the hot path.
+// * dial_tcp_timeout implements per port connect timeouts with POSIX O_NONBLOCK + connect() +
+//   poll() + getsockopt(SO_ERROR), sliced into POLL_SLICE_MS intervals so a signal wakes us fast.
 // * scan() launches up to `workers` OS threads that pull port numbers from a single atomic
 //   counter (sync.atomic_add) instead of Go channels, then sorts and returns any open ports.
 package main
@@ -19,16 +18,23 @@ import "core:time"
 // ================================================================================================
 // Constants and Types
 
-// Cap each poll() slice at 50ms so SIGINT cancellation stops active dials promptly.
+// Each poll() wait is capped at 50 milliseconds. Why not just sleep for the whole timeout? Because
+// a signal (Ctrl+C) can only interrupt poll() between slices, and capping the slice keeps active
+// dials responsive to cancellation without busy looping.
 POLL_SLICE_MS :: 50
 
-// Cancel_Flag coordinates cooperative cancellation across threads and the SIGINT handler.
+// ------------------------------------------------------------------------------------------------
+// The shared on/off switch for cancellation. One bool, written atomically by the signal handler
+// and read atomically by every worker thread. Cooperative means threads check it themselves at
+// safe points; nobody gets yanked mid-syscall, which keeps everything predictable.
 Cancel_Flag :: struct {
 	canceled: bool,
 }
 
-// Probe_Proc defines an injectable TCP port probe procedure.
-// Production code defaults to dial_tcp_timeout; tests can swap in a deterministic fake.
+// ------------------------------------------------------------------------------------------------
+// The shape of a "is this port open?" function, as a type so it can be passed around like any
+// other value. Same trick as Lookup_Proc in resolver.odin: production passes nil and gets the real
+// dial_tcp_timeout, while tests inject a fake that answers instantly without touching sockets.
 Probe_Proc :: #type proc(
 	host:      Resolved_Host,
 	port:      int,
@@ -37,7 +43,10 @@ Probe_Proc :: #type proc(
 	user_data: rawptr,
 ) -> bool
 
-// Scan_Config configures a concurrent TCP connect scan against a resolved host.
+// ------------------------------------------------------------------------------------------------
+// Everything a scan needs, bundled into one value the caller fills in: which host (already
+// resolved), which port range, how many workers, and the per port timeout. The probe fields are
+// optional injection points; nil means "use the defaults".
 Scan_Config :: struct {
 	host:       Resolved_Host,
 	ports:      Port_Range,
@@ -47,9 +56,11 @@ Scan_Config :: struct {
 	probe_data: rawptr,
 }
 
-// Scan_State holds the shared work counter and protected output slice for worker threads.
-// Because scan() joins every worker thread before returning, Scan_State can live safely on scan()'s
-// stack without heap allocation or reference counting.
+// ------------------------------------------------------------------------------------------------
+// The shared scratch space all workers pull from: the atomic next-port counter, a mutex guarding
+// the results slice, and copies of everything a probe needs. It lives on scan()'s stack, not the
+// heap, which is safe only because scan() joins every worker thread before returning; nothing can
+// still be touching this memory by then. No allocation, no reference counting, no cleanup.
 @(private="file")
 Scan_State :: struct {
 	host:          Resolved_Host,
@@ -66,15 +77,19 @@ Scan_State :: struct {
 // ================================================================================================
 // Cancellation Helpers
 
-// cancel_flag_set marks the flag canceled using an atomic store so signal handlers and threads see it.
-// Marked "contextless" so it can be called safely from the C calling convention SIGINT handler.
+// ------------------------------------------------------------------------------------------------
+// Flip the cancellation switch with an atomic store, so every thread sees the change without a
+// lock. The "contextless" attribute is doing real work here: Odin's context (allocators and such)
+// is thread local magic that a C calling convention signal handler cannot rely on, so this proc
+// promises not to touch it. That is what makes it safe to call from the SIGINT handler.
 cancel_flag_set :: proc "contextless" (flag: ^Cancel_Flag) {
 	if flag != nil {
 		sync.atomic_store(&flag.canceled, true)
 	}
 }
 
-// is_canceled returns true when flag is non nil and has been marked canceled.
+// The read side of the switch, also contextless for the same reason as above. A nil flag simply
+// means "nobody is tracking cancellation here", which reads as not canceled.
 is_canceled :: proc "contextless" (flag: ^Cancel_Flag) -> bool {
 	return flag != nil && sync.atomic_load(&flag.canceled)
 }
@@ -82,12 +97,15 @@ is_canceled :: proc "contextless" (flag: ^Cancel_Flag) -> bool {
 // ================================================================================================
 // Non Blocking TCP Dialing
 
-// dial_tcp_timeout attempts a TCP connection to host:port within timeout, returning true if open.
+// Try to connect to host:port within timeout; true means the port is open. This is the most
+// involved proc in the project, so here is the plan: create a socket, flip it to non blocking mode
+// with fcntl, call connect() (which returns EINPROGRESS immediately), then poll() for writability
+// while checking our deadline and the cancel flag between short slices. When poll says writable we
+// ask getsockopt(SO_ERROR) whether the connection actually succeeded or was refused.
 //
-// Why POSIX instead of core:net.dial_tcp?
-// Odin's core:net.dial_tcp performs a blocking connect(), which waits for the OS SYN retry timeout
-// (often 75+ seconds) on filtered ports. Putting the socket into non blocking mode lets poll()
-// enforce any sub second timeout and check Cancel_Flag between short POLL_SLICE_MS slices.
+// Why POSIX instead of core:net.dial_tcp? Because dial_tcp performs a blocking connect(), which
+// waits for the OS SYN retry timeout (often 75+ seconds!) on filtered ports. Non blocking mode is
+// what lets us enforce any sub second timeout and stay responsive to Ctrl+C at all times.
 dial_tcp_timeout :: proc(
 	host:    Resolved_Host,
 	port:    int,
@@ -190,9 +208,11 @@ dial_tcp_timeout :: proc(
 // ================================================================================================
 // Worker Pool
 
-// run_worker drains ports atomically from state and appends open ports under a mutex.
-// sync.atomic_add returns the value *before* adding 1, so initializing next_port = cfg.ports.start
-// hands out every port in [start, end] exactly once with zero lock contention.
+// The worker loop: keep grabbing ports until the counter runs past the end, then go home. Each
+// grab is one sync.atomic_add, and here is the cute part: atomic_add returns the value *before*
+// adding 1, so initializing next_port to cfg.ports.start hands out every port in [start, end]
+// exactly once, with zero lock contention and no work queue in sight. Open ports get appended
+// under a mutex, which is the only lock in the whole hot path.
 @(private="file")
 run_worker :: proc(state: ^Scan_State) {
 	for {
@@ -213,14 +233,23 @@ run_worker :: proc(state: ^Scan_State) {
 	}
 }
 
+// ------------------------------------------------------------------------------------------------
+// The thin shim thread.create wants: it receives the thread handle, digs our Scan_State back out
+// of t.data (we stashed it there at spawn time), and runs the worker loop. Odin threads cannot
+// take arguments directly, so this little adapter is how data gets across.
 @(private="file")
 worker_thread_proc :: proc(t: ^thread.Thread) {
 	state := (^Scan_State)(t.data)
 	run_worker(state)
 }
 
-// scan probes the configured TCP port range on cfg.host and returns sorted open port numbers.
-// The caller owns the returned dynamic array and should delete() it when done.
+// ------------------------------------------------------------------------------------------------
+// Run the whole scan: set up shared state, spin up workers (or skip straight to work if there is
+// only one), join everything, sort the results, and hand back a dynamic array of open ports in
+// ascending order. The caller owns that array and should delete() it when done. Two small
+// optimizations hide below: a single worker runs on the calling thread with no spawn overhead at
+// all, and if the OS refuses every thread.create we fall back to scanning serially instead of
+// failing outright.
 scan :: proc(cancel: ^Cancel_Flag, cfg: Scan_Config, allocator := context.allocator) -> [dynamic]int {
 	context.allocator = allocator
 	total_ports := port_range_len(cfg.ports)

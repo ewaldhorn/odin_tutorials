@@ -1,10 +1,9 @@
-// CLI entry point, flag parsing, signal handling, and orchestration for port_scan.
-//
-// Design note for readers coming from Go:
-// Instead of keeping everything inside main(), we put all program logic into run(), which accepts
-// an explicit cancellation flag, argument slice, output writers, and optional Run_Deps hooks.
-// Production main() wires up OS signals, stdout/stderr, and os.args, while tests call run()
-// directly in memory without spawning subprocesses or touching the network.
+// The CLI entry point for port_scan: flag parsing, signal handling, and orchestration of everything
+// else. Design note for readers coming from Go: instead of keeping everything inside main(), all
+// program logic lives in run(), which takes an explicit cancellation flag, argument slice, output
+// writers, and optional Run_Deps hooks. Production main() wires up OS signals, stdout/stderr, and
+// os.args; tests call run() directly in memory without spawning subprocesses or touching the
+// network. That split is what makes the whole CLI testable.
 package main
 
 import "core:flags"
@@ -16,14 +15,19 @@ import "core:sys/posix"
 // ================================================================================================
 // Constants and CLI Options
 
+// Sensible defaults so the tool does something useful with zero flags: scan the local machine's
+// well known ports, one second per port, a hundred workers. Scanning localhost by default is also
+// a safety choice; nobody should point a scanner at a stranger's host by accident.
 DEFAULT_TARGET  :: "127.0.0.1"
 DEFAULT_PORTS   :: "1-1024"
 DEFAULT_TIMEOUT :: "1s"
 DEFAULT_WORKERS :: 100
 
-// Options defines the command line flags parsed by Odin's core:flags package.
-// core:flags inspects these struct fields and `usage` tags at runtime using RTTI (Run Time Type
-// Information) to populate values and format the help text printed by write_usage().
+// ------------------------------------------------------------------------------------------------
+// The command line flags, parsed by Odin's core:flags package. The interesting part is those
+// backtick `usage` tags: core:flags inspects the struct fields and their tags at runtime using RTTI
+// (Run Time Type Information) to populate values AND format the help text printed by write_usage().
+// One struct declaration gives us parsing, validation metadata, and documentation all at once.
 Options :: struct {
 	target:  string `usage:"Host or IP address to scan (default: 127.0.0.1)."`,
 	ports:   string `usage:"Single port or inclusive range, such as 80 or 1-1024 (default: 1-1024)."`,
@@ -34,25 +38,30 @@ Options :: struct {
 // ================================================================================================
 // Signal Handling
 
-// Global signal flag updated only by on_sigint() and read via atomic loads during a scan.
+// The one global in this program, and deliberately so: it is the single place both the OS signal
+// handler and every worker thread agree to meet. Only on_sigint() writes it; everything else reads
+// it through atomic loads during a scan.
 @(private="file")
 sigint_cancel: Cancel_Flag
 
-// on_sigint is invoked directly by the OS when the user presses Ctrl+C.
-//
-// Two Odin details matter here:
-// 1. Calling convention `proc "c"` matches POSIX sigaction's C callback signature, meaning there is
-//    no Odin context parameter available inside this procedure.
+// ------------------------------------------------------------------------------------------------
+// Invoked directly by the OS when the user presses Ctrl+C. Two Odin details matter here:
+// 1. The `proc "c"` calling convention matches POSIX sigaction's C callback signature, which means
+//    there is no Odin context parameter available inside this procedure.
 // 2. Signal handlers must stay async signal safe: no heap allocations, no mutex locks, and no
-//    buffered I/O. An atomic store on a single boolean is safe and visible to all worker threads.
+//    buffered I/O. An atomic store on a single boolean is safe and visible to all worker threads,
+//    so that is exactly what we do. The underscore parameter name says "a signal number arrives;
+//    we do not care which one" because only SIGINT is wired up.
 @(private="file")
 on_sigint :: proc "c" (_: posix.Signal) {
 	cancel_flag_set(&sigint_cancel)
 }
 
-// install_signal_handler registers on_sigint for SIGINT.
-// Leaving sa_flags empty omits SA_RESTART intentionally so a blocking poll() wakes up with EINTR
-// right away instead of waiting out the current poll slice.
+// ------------------------------------------------------------------------------------------------
+// Register on_sigint for SIGINT via POSIX sigaction. The empty sa_flags is intentional and worth
+// explaining: omitting SA_RESTART means a blocking poll() wakes up with EINTR right away instead
+// of waiting out the current poll slice, so Ctrl+C feels instant even mid-dial. A common pitfall
+// is reaching for SA_RESTART out of habit; here it would make cancellation sluggish.
 install_signal_handler :: proc() {
 	sa: posix.sigaction_t
 	sa.sa_handler = on_sigint
@@ -64,9 +73,10 @@ install_signal_handler :: proc() {
 // ================================================================================================
 // CLI Runner
 
-// Run_Deps holds optional procedure hooks for testing CLI flows without real DNS or sockets.
-// Odin does not have Go interfaces; passing procedure pointers + rawptr user data inside a
-// zero defaulted struct achieves the same decoupling with zero vtable or heap overhead.
+// Optional procedure hooks for testing CLI flows without real DNS or sockets. Odin does not have
+// Go interfaces; passing procedure pointers plus rawptr user data inside a zero defaulted struct
+// achieves the same decoupling with zero vtable or heap overhead. Production leaves every field
+// nil and gets the real implementations; tests fill them in with fakes.
 Run_Deps :: struct {
 	lookup:      Lookup_Proc,
 	lookup_data: rawptr,
@@ -74,18 +84,24 @@ Run_Deps :: struct {
 	probe_data:  rawptr,
 }
 
-// write_usage prints formatted CLI help to stderr using core:flags RTTI metadata.
+// ------------------------------------------------------------------------------------------------
+// Print the help text, one line of real work: core:flags generates it from the Options struct's
+// usage tags (see above), so this help can never drift out of sync with the actual flags. It goes
+// to stderr because that is where CLI conventions put usage on errors and -h alike.
 write_usage :: proc(stderr: io.Writer) {
 	flags.write_usage(stderr, Options, "port_scan", .Unix)
 }
 
-// run executes flag parsing, validation, host resolution, scanning, and output formatting.
-//
-// Exit codes mirror standard CLI conventions:
+// ------------------------------------------------------------------------------------------------
+// The entire program in one procedure: parse flags, validate inputs, resolve the host, scan, and
+// format output. Exit codes mirror standard CLI conventions:
 // * 0:   Scan finished cleanly (or -h / --help was requested)
 // * 1:   Target host validation or DNS resolution failed
 // * 2:   Invalid CLI flags, unexpected positional arguments, or out of range values
 // * 130: Interrupted by SIGINT (or pre canceled flag), after printing any partial open ports
+//
+// Notice that run() takes its writers and dependencies as parameters instead of reaching for
+// globals; that is what lets the test suite drive it in memory with fake DNS and probes.
 run :: proc(
 	cancel: ^Cancel_Flag,
 	args:   []string,
@@ -179,7 +195,10 @@ run :: proc(
 	return exit_code
 }
 
-// main wires OS level signals, standard streams, and command line arguments into run().
+// ------------------------------------------------------------------------------------------------
+// The thin production shell around run(): install the signal handler first (so an early Ctrl+C is
+// caught), wrap the OS file handles as io.Writers so run() stays stream agnostic, and hand over
+// os.args. Then exit with whatever code run() returns; that is the whole trick.
 main :: proc() {
 	install_signal_handler()
 

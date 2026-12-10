@@ -1,11 +1,11 @@
-// End to end and validation tests for the CLI runner (run()).
-//
-// Odin testing idioms shown here:
-// * `strings.builder_make()` + `defer strings.builder_destroy()` captures stdout and stderr in memory
-//   via `strings.to_writer()` with zero leaks under `ODIN_TEST_FAIL_ON_BAD_MEMORY=true`.
-// * Real loopback socket tests verify full argument parsing, local scanning, and output formatting.
-// * `Run_Deps` tests inject Fake_Lookup_Data and Fake_Probe_Data to test DNS failure, host
-//   resolution cancellation, and sorted CLI output deterministically without touching the network.
+// End to end and validation tests for the CLI runner (run()). A few Odin testing idioms worth
+// stealing from this file:
+// * `strings.builder_make()` + `defer strings.builder_destroy()` captures stdout and stderr in
+//   memory via `strings.to_writer()`, with zero leaks under `ODIN_TEST_FAIL_ON_BAD_MEMORY=true`.
+// * Real loopback socket tests verify full argument parsing, local scanning, and output formatting
+//   without ever leaving the machine.
+// * The `Run_Deps` tests inject Fake_Lookup_Data and Fake_Probe_Data to cover DNS failure, host
+//   resolution cancellation, and sorted CLI output deterministically, no network required.
 package main
 
 import "core:fmt"
@@ -16,6 +16,8 @@ import "core:testing"
 // ================================================================================================
 // CLI Runner Tests
 
+// The smallest possible end to end run: ask for help, expect exit code 0 and a Usage header on
+// stderr. If this ever breaks, nothing else matters, because users will never figure out the flags.
 @(test)
 test_run_cli_help :: proc(t: ^testing.T) {
 	stdout_buf := strings.builder_make()
@@ -37,6 +39,11 @@ test_run_cli_help :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(stderr_str, "port_scan"), "expected program name in stderr")
 }
 
+// ------------------------------------------------------------------------------------------------
+// A table driven sweep of bad inputs: positional args, zero or negative workers and timeouts,
+// garbage durations, out of range ports, empty or whitespace targets, and host:port strings. Each
+// case pins the exact exit code (2 for flag problems, 1 for resolution problems), which is what
+// keeps the CLI contract honest as the code changes around it.
 @(test)
 test_run_cli_validation :: proc(t: ^testing.T) {
 	Case :: struct {
@@ -83,6 +90,11 @@ test_run_cli_validation :: proc(t: ^testing.T) {
 	}
 }
 
+// ------------------------------------------------------------------------------------------------
+// The real deal: open an actual TCP listener on a random loopback port, scan exactly that one
+// port through run(), and compare the full stdout line byte for byte. This exercises argument
+// parsing, resolution of "127.0.0.1", the scanner's connect path, and output formatting together,
+// all without touching anything outside this machine.
 @(test)
 test_run_cli_end_to_end_local_scan :: proc(t: ^testing.T) {
 	ln, err := net.listen_tcp({net.IP4_Loopback, 0})
@@ -122,6 +134,10 @@ test_run_cli_end_to_end_local_scan :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.to_string(stdout_buf), want_out)
 }
 
+// ------------------------------------------------------------------------------------------------
+// Pre-cancel the flag before run() even starts and check that we exit 130 with the "interrupted;
+// partial results" message. Cheap insurance that cancellation is honored on every path, not just
+// mid-scan.
 @(test)
 test_run_cli_canceled :: proc(t: ^testing.T) {
 	stdout_buf := strings.builder_make()
@@ -145,7 +161,15 @@ test_run_cli_canceled :: proc(t: ^testing.T) {
 	)
 }
 
+// ------------------------------------------------------------------------------------------------
+// The tests below need the fake lookup and probe doubles from scanner_test.odin, which only exist
+// when building under `odin test`. Wrapping them in `when ODIN_TEST` keeps a normal build free of
+// any test scaffolding while still letting these cases run with ./test.sh.
 when ODIN_TEST {
+	// The full CLI flow with everything faked out: fake DNS resolves "example.test", the fake probe
+	// reports 80, 22, and 443 as open. We then check the exit code, that lookup ran exactly once,
+	// that all 100 ports were probed, and that stdout shows the sorted subset [22, 80]. This is the
+	// test that proves Run_Deps injection actually works end to end.
 	@(test)
 	test_run_cli_with_fake_deps :: proc(t: ^testing.T) {
 		stdout_buf := strings.builder_make()
@@ -187,6 +211,9 @@ when ODIN_TEST {
 		testing.expect_value(t, strings.to_string(stdout_buf), "Open ports on example.test (1-100): [22, 80]\n")
 	}
 
+	// Cancel before the lookup even runs: run() should notice, skip DNS entirely (the fake records
+	// zero calls), and exit 130 with the resolution interruption message. This guards the promise
+	// that a canceled scan never touches the network.
 	@(test)
 	test_run_cli_interrupted_during_lookup :: proc(t: ^testing.T) {
 		stdout_buf := strings.builder_make()
@@ -220,6 +247,9 @@ when ODIN_TEST {
 		)
 	}
 
+	// Make the fake DNS fail with Lookup_Failed and confirm run() maps that to exit code 1 and a
+	// stderr message naming the error. The lookup still gets called exactly once; we are testing
+	// failure handling, not skipping.
 	@(test)
 	test_run_cli_lookup_failure :: proc(t: ^testing.T) {
 		stdout_buf := strings.builder_make()

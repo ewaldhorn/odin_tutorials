@@ -1,12 +1,13 @@
-// Target host validation, IP literal parsing, and DNS hostname resolution.
-//
-// Resolution follows three ordered stages:
-// 1. Input validation: trims whitespace, strips IPv6 square brackets (such as "[::1]"), and
-//    rejects targets that include a port suffix (such as "127.0.0.1:80" or "[::1]:80").
-// 2. IP literal fast paths: parses IPv4 and IPv6 (with optional "%zone" scope IDs) directly into
-//    a POSIX sockaddr_storage without performing any DNS queries or heap allocations.
-// 3. Hostname lookup: checks cooperative cancellation and delegates to Lookup_Proc (defaulting
-//    to posix_lookup_host using getaddrinfo and getnameinfo).
+// Turning whatever the user typed as a target into something connect() can actually use. This file
+// validates the input, parses IP literals, and resolves hostnames through DNS, in three ordered
+// stages:
+// 1. Validation first: trim whitespace, strip IPv6 square brackets (like "[::1]"), and reject any
+//    target that smuggles in a port suffix ("127.0.0.1:80" or "[::1]:80"). The scanner owns ports;
+//    the host argument is just a host.
+// 2. IP literal fast paths: parse IPv4 and IPv6 (with optional "%zone" scope IDs) straight into a
+//    POSIX sockaddr_storage, no DNS query and no heap allocation involved.
+// 3. Hostname lookup last: check cooperative cancellation, then delegate to Lookup_Proc, which
+//    defaults to posix_lookup_host built on getaddrinfo and getnameinfo.
 package main
 
 import "core:mem"
@@ -17,6 +18,10 @@ import "core:sys/posix"
 // ================================================================================================
 // Host Validation and Resolution
 
+// Every reason resolution can fail, as an enum so we never build error strings just to report a
+// bad target. Empty_Host and Host_Has_Port are user typos, Invalid_Brackets and Invalid_Address
+// are malformed literals, Canceled means the user hit Ctrl-C mid-flight, and Lookup_Failed or
+// No_Addresses mean DNS could not help us out.
 Resolve_Error :: enum {
 	None,
 	Empty_Host,
@@ -28,17 +33,22 @@ Resolve_Error :: enum {
 	No_Addresses,
 }
 
-// Lookup_Proc defines an injectable hostname resolution procedure.
-// Production code defaults to posix_lookup_host; tests can supply a deterministic stub.
+// ------------------------------------------------------------------------------------------------
+// The shape of a hostname resolver, declared as a type so it can be passed around like any other
+// value. Why bother with indirection? Because real DNS is slow and nondeterministic, and tests
+// need to inject a stub that answers instantly. Production code just passes nil and gets the real
+// posix_lookup_host; tests hand in their own fake. Dependency injection without a framework.
 Lookup_Proc :: #type proc(
 	cancel:    ^Cancel_Flag,
 	hostname:  string,
 	user_data: rawptr,
 ) -> (host: Resolved_Host, err: Resolve_Error)
 
-// Resolved_Host holds a POSIX socket address ready for connect(), plus its printable IP string.
-// Storing the formatted IP inside an inline fixed array makes Resolved_Host a plain value type
-// with zero heap allocations and no cleanup destructor.
+// ------------------------------------------------------------------------------------------------
+// A resolved target: a POSIX socket address ready to hand straight to connect(), plus its
+// printable IP string for log output. The formatted IP lives in an inline fixed array inside the
+// struct, which keeps Resolved_Host a plain value type with zero heap allocations and no cleanup
+// destructor. Copy it around freely; there is nothing to free.
 Resolved_Host :: struct {
 	family:   posix.AF,
 	addr:     posix.sockaddr_storage,
@@ -47,15 +57,19 @@ Resolved_Host :: struct {
 	ip_len:   int,
 }
 
-// resolved_host_ip returns a string slice view into h.ip_buf.
-// Taking a pointer (^Resolved_Host) ensures the returned slice points at the caller's struct
-// rather than a temporary by value copy that would go out of scope on return.
+// ------------------------------------------------------------------------------------------------
+// Return the printable IP as a string slice viewing into h.ip_buf, no copying involved. Note the
+// pointer receiver (^Resolved_Host): if we took the struct by value, the returned slice would
+// point at a temporary copy that dies when this proc returns. A common pitfall in Odin, and an
+// easy one to hit with string views.
 resolved_host_ip :: proc(h: ^Resolved_Host) -> string {
 	return string(h.ip_buf[:h.ip_len])
 }
 
-// format_ip_into_buf formats a core:net Address into dst using a stack backed strings.Builder,
-// avoiding any temporary or heap allocations.
+// ------------------------------------------------------------------------------------------------
+// Format an address into the caller's buffer using a stack backed strings.Builder. The builder is
+// the trick here: core:net normally formats through an allocator, but pointing it at bytes we
+// already own keeps the whole operation on the stack. Returns how many bytes were written.
 @(private="file")
 format_ip_into_buf :: proc(addr: net.Address, dst: []u8) -> int {
 	b := strings.builder_from_bytes(dst)
@@ -63,8 +77,11 @@ format_ip_into_buf :: proc(addr: net.Address, dst: []u8) -> int {
 	return len(s)
 }
 
-// to_cstring_with_buf writes s into stack_buf as a NUL terminated cstring when it fits, or clones
-// onto context.temp_allocator when longer. Callers free only when `allocated` is true.
+// ------------------------------------------------------------------------------------------------
+// C functions want NUL terminated strings, so we need a cstring from time to time. The fast path
+// copies into the caller's stack buffer when it fits; only oversized inputs fall back to cloning
+// onto the temp allocator. The returned `allocated` flag tells callers whether they own something
+// that needs deleting, which keeps the common case allocation free and the rare case correct.
 @(private="file")
 to_cstring_with_buf :: proc(s: string, stack_buf: []u8) -> (cstr: cstring, allocated: bool) {
 	if len(s) < len(stack_buf) {
@@ -75,8 +92,11 @@ to_cstring_with_buf :: proc(s: string, stack_buf: []u8) -> (cstr: cstring, alloc
 	return strings.clone_to_cstring(s, context.temp_allocator), true
 }
 
-// resolve_host validates target (rejecting any port suffix) and resolves IP literals or hostnames.
-// When lookup is nil, DNS lookups default to posix_lookup_host.
+// ------------------------------------------------------------------------------------------------
+// The main event: take the raw target string from the command line and turn it into a
+// Resolved_Host. The `lookup` parameter defaults to nil, which means "use the real DNS resolver";
+// tests pass their own stub instead. Everything below follows the three stages from the file
+// header: validate, try the literal fast paths, then fall through to DNS only when we truly have to.
 resolve_host :: proc(
 	cancel:      ^Cancel_Flag,
 	target:      string,
@@ -198,8 +218,13 @@ resolve_host :: proc(
 	return lookup_fn(cancel, trimmed, lookup_data)
 }
 
-// posix_lookup_host performs an OS DNS lookup via POSIX getaddrinfo() and formats the first
-// usable IPv4 or IPv6 address string via getnameinfo(.NUMERICHOST).
+// ------------------------------------------------------------------------------------------------
+// The production resolver, and the only place in this file that talks to the OS DNS machinery.
+// getaddrinfo() hands us a linked list of candidate addresses; we walk it, copy the first usable
+// IPv4 or IPv6 entry into our sockaddr_storage, and ask getnameinfo for its numeric string form
+// with the NUMERICHOST flag (so we get "93.184.216.34" back instead of a hostname). Note the
+// cancellation check after a failed lookup: if DNS errored because the user hit Ctrl-C, we report
+// Canceled rather than pretending the name was simply bad.
 posix_lookup_host :: proc(
 	cancel:   ^Cancel_Flag,
 	hostname: string,

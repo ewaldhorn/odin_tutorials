@@ -1,8 +1,7 @@
-// Go compatible duration string parser for CLI timeout values.
-//
-// Odin's core:time.Duration is a distinct i64 measuring nanoseconds, just like Go's time.Duration.
-// Because core:time does not ship a string parser for compound duration syntax like "1m30s" or
-// "500ms", we implement one directly with overflow safe i128 intermediate math.
+// A Go compatible duration string parser for the CLI timeout flag. Odin's core:time.Duration is a
+// distinct i64 counting nanoseconds, exactly like Go's time.Duration, but core:time does not ship
+// a parser for compound syntax like "1m30s" or "500ms". So we roll our own here, with overflow safe
+// i128 intermediate math so that absurd inputs cannot wrap around into something plausible.
 package main
 
 import "core:time"
@@ -10,6 +9,10 @@ import "core:time"
 // ================================================================================================
 // Duration Parsing
 
+// Every way this parser can say no, as an enum so callers get a precise reason without us ever
+// building an error string on the heap. Empty means "" was passed, Invalid_Format means the shape
+// of the text is wrong, Unknown_Unit means we do not recognize the suffix, and Overflow means the
+// number is too big to fit in a 64 bit nanosecond count.
 Duration_Error :: enum {
 	None,
 	Empty,
@@ -18,15 +21,21 @@ Duration_Error :: enum {
 	Overflow,
 }
 
-// Unit_Entry pairs a duration suffix string with its length in nanoseconds.
+// ------------------------------------------------------------------------------------------------
+// A single row of the unit table below: the suffix text ("ms", "h", ...) paired with how many
+// nanoseconds it is worth. Keeping the pair together means the table and its lookup can never
+// drift apart.
 @(private="file")
 Unit_Entry :: struct {
 	suffix: string,
 	nanos:  i128,
 }
 
-// Both U+00B5 (micro sign) and U+03BC (Greek small letter mu) are supported alongside "us" so
-// copied CLI snippets work regardless of which micro character they contain.
+// ------------------------------------------------------------------------------------------------
+// The full menu of units we accept, from nanoseconds up to hours. Note the two different mu
+// characters: U+00B5 (micro sign) and U+03BC (Greek small letter mu) look identical on screen but
+// are different bytes, so we accept both alongside plain "us". That way a timeout copied out of a
+// blog post or a man page works no matter which micro sneaked into it.
 @(private="file")
 UNIT_TABLE := [?]Unit_Entry{
 	{"ns", 1},
@@ -39,7 +48,10 @@ UNIT_TABLE := [?]Unit_Entry{
 	{"h",  3600 * 1_000_000_000},
 }
 
-// lookup_unit_nanos returns the nanosecond multiplier for a recognized duration unit suffix.
+// ------------------------------------------------------------------------------------------------
+// Linear scan of the table above to find a suffix and its nanosecond multiplier. The table has at
+// most eight rows, so a loop beats any fancier lookup structure, and returning (0, false) for an
+// unknown unit keeps error handling in one place instead of panicking deep inside the parser.
 @(private="file")
 lookup_unit_nanos :: proc(unit: string) -> (nanos: i128, ok: bool) {
 	for entry in UNIT_TABLE {
@@ -50,11 +62,15 @@ lookup_unit_nanos :: proc(unit: string) -> (nanos: i128, ok: bool) {
 	return 0, false
 }
 
-// parse_duration parses a Go style duration string such as "500ms", "1.5s", or "1m30s".
+// ------------------------------------------------------------------------------------------------
+// Parse a Go style duration string such as "500ms", "1.5s", or "1m30s". The grammar we follow is
+// `[+|-](0 | (<int>[.<frac>]<unit>)+)`: an optional sign, then one or more number-plus-unit
+// segments that add up. Bare numbers without a unit are rejected (except a plain "0"), because
+// "30" as a timeout would be ambiguous, and silently wrong is worse than an error.
 //
-// Grammar: `[+|-](0 | (<int>[.<frac>]<unit>)+)` where `<unit>` is one of ns, us, µs, μs, ms, s,
-// m, or h. Bare numbers without units (other than "0") are rejected. Using i128 accumulators
-// keeps nanosecond multiplication exact and makes 64 bit signed overflow checks straightforward.
+// The whole parser accumulates in i128 instead of i64. Nanosecond counts get big fast (an hour is
+// already 3.6 trillion nanoseconds), and the extra width gives us room to multiply before we
+// check, which turns every overflow test into a simple "would this exceed max(i64)?" comparison.
 parse_duration :: proc(spec: string) -> (d: time.Duration, err: Duration_Error) {
 	if len(spec) == 0 {
 		return 0, .Empty
