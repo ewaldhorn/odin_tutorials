@@ -1,0 +1,180 @@
+<!doctype html>
+<html>
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Bouncing Polygon Screensaver</title>
+    <!--
+    Odin supplies us with a handy odin.js file that sets up the whole wasm environment for us.
+    You *could*, if you really wanted to, create your own, but really, this is so handy, I'd just roll
+    with it. It's convenient and gets updated as Odin evolves. Besides, we can build on top of it,
+    like we do here in this example already for clear_screen, draw_line, canvas_width, canvas_height and point_count.
+    -->
+    <script src="odin.js"></script>
+    <style>
+        html,
+        body {
+            margin: 0;
+            padding: 0;
+            height: 100%;
+            background: black;
+            overflow: hidden;
+            box-sizing: border-box;
+        }
+
+        body {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            padding: 16px 0;
+        }
+
+        #screen {
+            flex: 1 1 auto;
+            min-height: 0;
+        }
+
+        #controls {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 10px;
+            background: rgba(0, 41, 0, 0.85);
+            border: 1px solid #306630;
+            border-radius: 6px;
+            color: #204420;
+            font-family: monospace;
+            user-select: none;
+        }
+
+        #controls button {
+            width: 44px;
+            height: 44px;
+            background: transparent;
+            border: 1px solid #306630;
+            border-radius: 4px;
+            color: #204420;
+            font-size: 22px;
+            line-height: 1;
+            cursor: pointer;
+            touch-action: manipulation;
+        }
+
+        #controls button:hover:not(:disabled) {
+            background: rgba(144, 238, 144, 0.25);
+        }
+
+        #controls button:disabled {
+            opacity: 0.4;
+            cursor: default;
+        }
+
+        #point-count {
+            min-width: 2ch;
+            text-align: center;
+        }
+    </style>
+</head>
+
+<body>
+    <canvas id="screen"></canvas>
+    <div id="controls">
+        <button id="btn-minus" aria-label="Decrease point count">-</button>
+        <span id="point-count">3</span>
+        <button id="btn-plus" aria-label="Increase point count">+</button>
+    </div>
+    <script>
+        const canvas = document.getElementById("screen");
+        const ctx = canvas.getContext("2d");
+
+        /*
+         * The canvas fills 90% of the viewport width and stretches to whatever height is left
+         * between the page's top/bottom margins and the controls bar, so those margins always stay
+         * equal. Its backing store is scaled by devicePixelRatio for crisp lines on high-density
+         * screens while the context transform matches that scale: Odin keeps working in CSS pixels
+         * through canvas_width / canvas_height, so points bounce off the real edges at a consistent
+         * speed everywhere. Not gonna lie, this took a while to figure out. Front-end devs have
+         * a lot to deal with!
+         */
+        let viewWidth = 0;
+        let viewHeight = 0;
+
+        function fit_to_screen() {
+            const dpr = window.devicePixelRatio || 1;
+            viewWidth = Math.floor(window.innerWidth * 0.9);
+            canvas.style.width = viewWidth + "px";
+            viewHeight = Math.max(1, canvas.clientHeight);
+            canvas.width = Math.floor(viewWidth * dpr);
+            canvas.height = Math.floor(viewHeight * dpr);
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+        window.addEventListener("resize", fit_to_screen);
+        fit_to_screen();
+
+        /*
+         * The +/- buttons change how many points the shape is drawn with. JavaScript owns this
+         * number and clamps it to MIN_POINTS..MAX_POINTS; Odin reads it back through the
+         * point_count import below, the same way it asks for the canvas size.
+         */
+        const MIN_POINTS = 2;
+        const MAX_POINTS = 50;
+        let pointCount = 3;
+
+        const minusButton = document.getElementById("btn-minus");
+        const plusButton = document.getElementById("btn-plus");
+        const countDisplay = document.getElementById("point-count");
+
+        function setPointCount(next) {
+            pointCount = Math.max(MIN_POINTS, Math.min(MAX_POINTS, next));
+            countDisplay.textContent = String(pointCount);
+            minusButton.disabled = pointCount <= MIN_POINTS;
+            plusButton.disabled = pointCount >= MAX_POINTS;
+        }
+
+        minusButton.addEventListener("click", () => setPointCount(pointCount - 1));
+        plusButton.addEventListener("click", () => setPointCount(pointCount + 1));
+        setPointCount(pointCount);
+
+        /*
+         * We give Odin access to these foreign JS functions, since WebAssembly doesn't have direct
+         * DOM access. By doing this, we make it a single high-cost call to clear the screen or draw
+         * a line, instead of many expensive ctx calls in rapid succession from within wasm.
+         */
+        const canvasImports = {
+            canvas: {
+                clear_screen() {
+                    ctx.fillStyle = "#003300";
+                    ctx.fillRect(0, 0, viewWidth, viewHeight);
+                },
+                draw_line(x1, y1, x2, y2) {
+                    ctx.strokeStyle = "#406640";
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(x1, y1);
+                    ctx.lineTo(x2, y2);
+                    ctx.stroke();
+                },
+                canvas_width() {
+                    return viewWidth;
+                },
+                canvas_height() {
+                    return viewHeight;
+                },
+                point_count() {
+                    return pointCount;
+                },
+            },
+        };
+
+        /*
+         * Get the wasm binary running and give it the canvasImports we just created so it can use
+         * them to do callbacks for rendering.
+         */
+        odin.runWasm("basic_wasm.wasm", null, canvasImports);
+    </script>
+</body>
+
+</html>
