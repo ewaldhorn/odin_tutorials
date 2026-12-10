@@ -15,3 +15,7 @@ A lot of what I plan to share here revolves around Web Assembly, since it's some
 ## Tutorials
 - [Old School DOS Screensaver](/old_school_dos): An old DOS-era style screensaver animation. Good as a first intro to Odin and Wasm animation.
 - [Simple Animation](/simple_animation) : Simple example of Odin and Wasm performing interaction and animation.
+
+## IMPORTANT
+
+If it's not listed in the **Tutorials** section above, it's not ready for public consumption. You've been warned. You won't listen, but that's on you...
