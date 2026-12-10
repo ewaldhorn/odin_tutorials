@@ -13,4 +13,5 @@ Over time, I plan to add some tutorials about how to do things in Odin that I am
 A lot of what I plan to share here revolves around Web Assembly, since it's something I enjoy using and have found tremendous value in. For the most part, I use Go (vanilla or TinyGo) for my wasm work, like the [retirement drawdown calculator](https://nofuss.co.za/tools/drawdown/), but I'm doing more and more work in Odin. For example, my [tower defense game](https://nofuss.co.za/games/beesbears/) was written in Odin and Web Assembly. With the way Odin is evolving, I feel strongly that it is a skill worth picking up, systems and game development have so much in common that it's great to have a language that's suitable to both paradigms.
 
 ## Tutorials
+- [Old School DOS Screensaver](/old_school_dos): An old DOS-era style screensaver animation. Good as a first intro to Odin and Wasm animation.
 - [Simple Animation](/simple_animation) : Simple example of Odin and Wasm performing interaction and animation.
