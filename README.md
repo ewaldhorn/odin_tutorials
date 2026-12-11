@@ -1,6 +1,6 @@
 # Odin Tutorials
 
-I write tutorials, this is where they will live.
+I write Odin tutorials, this is where they will live. Some other stuff as well. I mean, what's the point of a Git repo if it's not a mess of stuff? Right?
 
 ## More Odin
 
