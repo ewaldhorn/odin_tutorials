@@ -47,7 +47,7 @@ UNIT_TABLE := [?]Unit_Entry{
 // ------------------------------------------------------------------------------------------------
 // Find the unit and get how many nano seconds it's worth. There's only 8, so a simple for loop
 // is more than good enough.
-@(private="file")
+@(private) // package private
 lookup_unit_nanos :: proc(unit: string) -> (nanos: i128, ok: bool) {
 	for entry in UNIT_TABLE {
 		if entry.suffix == unit {
