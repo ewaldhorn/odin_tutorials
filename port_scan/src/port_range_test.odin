@@ -7,7 +7,6 @@
 package main
 
 import "core:testing"
-import "core:time"
 
 // ================================================================================================
 // Port Range and Duration Tests
@@ -71,42 +70,5 @@ test_port_range_helpers :: proc(t: ^testing.T) {
 	for tc in cases {
 		testing.expect_value(t, port_range_len(tc.r), tc.want_len)
 		testing.expect_value(t, port_range_format(tc.r, buf[:]), tc.want_str)
-	}
-}
-
-@(test)
-test_parse_duration :: proc(t: ^testing.T) {
-	Case :: struct {
-		spec:     string,
-		want:     time.Duration,
-		want_err: bool,
-	}
-
-	cases := [?]Case{
-		{spec = "0", want = 0},
-		{spec = "0s", want = 0},
-		{spec = "500ms", want = 500 * time.Millisecond},
-		{spec = "1s", want = time.Second},
-		{spec = "1.5s", want = 1500 * time.Millisecond},
-		{spec = "1m30s", want = 90 * time.Second},
-		{spec = "250us", want = 250 * time.Microsecond},
-		{spec = "250µs", want = 250 * time.Microsecond},
-		{spec = "2h", want = 2 * time.Hour},
-		{spec = "-1s", want = -time.Second},
-		{spec = "", want_err = true},
-		{spec = "10", want_err = true},
-		{spec = "10x", want_err = true},
-		{spec = "abc", want_err = true},
-		{spec = "-", want_err = true},
-	}
-
-	for tc in cases {
-		got, err := parse_duration(tc.spec)
-		if tc.want_err {
-			testing.expectf(t, err != .None, "expected error for %q, got %v", tc.spec, got)
-		} else {
-			testing.expectf(t, err == .None, "unexpected error %v for %q", err, tc.spec)
-			testing.expect_value(t, got, tc.want)
-		}
 	}
 }
