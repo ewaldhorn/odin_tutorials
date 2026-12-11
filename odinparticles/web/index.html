@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description"
+        content="Software pixel renderer powered by Odin + WebAssembly. Pure framebuffer rendering, old-school DOS style.">
+    <title>Pixel Render — Odin WASM</title>
+    <link rel="stylesheet" href="style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+</head>
+
+<body>
+    <main id="main-wrapper">
+        <h1>PIXEL RENDER</h1>
+        <div id="canvas-container">
+            <canvas id="canvas" aria-label="Pixel Renderer Canvas" role="img">
+                Your browser does not support the canvas element.
+            </canvas>
+        </div>
+        <p id="subtitle">Move your mouse over the canvas</p>
+    </main>
+    <div id="version" aria-hidden="true">v0.1.0-odin</div>
+    <script src="odin.js"></script>
+    <script type="module" src="renderer.js"></script>
+</body>
+
+</html>
