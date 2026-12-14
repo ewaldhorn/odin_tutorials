@@ -4,6 +4,8 @@ A tribute to classic DOS screensavers: a polygon bouncing around the screen in D
 
 Most of the code is documented, so if you have some basic Odin knowledge, you should easily be able to figure out how it works. I will explain a few things below, please check the code too!
 
+![Old School DOS](old_school_dos.png)
+
 ## Building and Running
 
 I assume you have Odin installed, on the path, and some kind of HTTP server. The `run.sh` script tries to use `http-server` or Python, to serve the build app with. (Oh with `http-server`, I mean [this one](https://www.npmjs.com/package/http-server) of course.)
