@@ -15,8 +15,10 @@ A lot of what I plan to share here revolves around Web Assembly, since it's some
 There's also a backup of my Exercism solutions if you are looking for a laugh. Exercism backs up everything, so there's not just Odin.
 
 ## Tutorials
-- [Old School DOS Screensaver](/old_school_dos): An old DOS-era style screensaver animation. Good as a first intro to Odin and Wasm animation.
-- [Simple Animation](/simple_animation) : Simple example of Odin and Wasm performing interaction and animation.
+**[Old School DOS Screensaver](/old_school_dos):** An old DOS-era style screensaver animation. Good as a first intro to Odin and Wasm animation.
+![Old School DOS](/old_school_dos/old_school_dos.png)
+
+**[Simple Animation](/simple_animation):** Simple example of Odin and Wasm performing interaction and animation.
 
 ## IMPORTANT
 
