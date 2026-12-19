@@ -6,6 +6,8 @@ I write Odin tutorials, this is where they will live. Some other stuff as well. 
 
 Highly recommend you check out the [Odin Book](https://odinbook.com/) if you want to really get to know and understand Odin on a deeper level.
 
+I've also released a stand-alone idle clicker style web game, built in Odin, of course, called [Orchard Idle](https://github.com/ewaldhorn/orchard_idle) with all source code and build scripts. This is a simple example of one way one could use Odin to build something in this genre.
+
 ## What is here
 
 Over time, I plan to add some tutorials about how to do things in Odin that I am exploring. Not going to say my way is good or better or anything, this is just me exploring the language from a different angle. It's easy to slap together something that does what I want it to, for sure. It gets a bit more difficult when I need to explain what I'm doing, since the context in my head is not always apparent to someone else. These tutorials are basically me writing something for me, the way I would have liked to learn it.
